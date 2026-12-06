@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from .models import Category, ParsedTransaction, Transaction
+from .text_utils import normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,9 @@ class CategoryManager:
         # Include IBAN in search text if present
         if transaction.iban and transaction.iban.strip():
             search_text = f"{search_text} {transaction.iban}"
-        search_text = search_text.lower()
+        # Unicode (NFC), case and whitespace normalization, so that e.g. decomposed
+        # umlauts in the export still match search strings typed in NFC.
+        search_text = normalize_text(search_text)
 
         for category in self.categories.values():
             matches = []
@@ -185,7 +188,8 @@ class CategoryManager:
 
             # Check search strings
             for search_string in category.search_strings:
-                if search_string.lower() in search_text:
+                normalized_search_string = normalize_text(search_string)
+                if normalized_search_string and normalized_search_string in search_text:
                     text_matches.append(search_string)
 
             # Check regex patterns
@@ -238,9 +242,9 @@ class CategoryManager:
         """Save categories to JSON file."""
 
         logger.info(f"Saving {len(self.categories)} categories to {self.category_file}")
-        data: dict[str, dict[str, str | list[str] | float | None]] = {}
+        data: dict[str, dict[str, str | list[str] | float | bool | None]] = {}
         for name, category in self.categories.items():
-            category_data: dict[str, str | list[str] | float | None] = {
+            category_data: dict[str, str | list[str] | float | bool | None] = {
                 "display_name": category.display_name,
                 "search_strings": category.search_strings,
                 "regex_patterns": category.regex_patterns,
@@ -249,6 +253,8 @@ class CategoryManager:
                 category_data["iban_patterns"] = category.iban_patterns
             if category.expected_max_amount is not None:
                 category_data["expected_max_amount"] = category.expected_max_amount
+            if category.is_transfer:
+                category_data["is_transfer"] = True
             data[name] = category_data
 
         try:
@@ -277,6 +283,7 @@ class CategoryManager:
                     regex_patterns=category_data.get("regex_patterns", []),
                     iban_patterns=category_data.get("iban_patterns", []),
                     expected_max_amount=category_data.get("expected_max_amount"),
+                    is_transfer=bool(category_data.get("is_transfer", False)),
                 )
                 self.categories[name] = category
             logger.debug(
@@ -403,13 +410,16 @@ class CategoryManager:
     def _check_manual_assignment(self, transaction: Transaction) -> Category | None:
         """Check if transaction has a manual assignment."""
         date_str = transaction.value_date.strftime("%d.%m.%y")
+        recipient = normalize_text(transaction.recipient)
+        purpose = normalize_text(transaction.purpose)
 
         for assignment in self.manual_assignments:
-            # Match on date, recipient, and purpose
+            # Match on date, recipient, and purpose. Recipient and purpose are
+            # compared normalized (Unicode NFC, case, whitespace).
             if (
                 assignment["date"] == date_str
-                and assignment["recipient"] == transaction.recipient
-                and assignment["purpose"] == transaction.purpose
+                and normalize_text(assignment["recipient"]) == recipient
+                and normalize_text(assignment["purpose"]) == purpose
             ):
                 # If amount is specified, use it for validation (optional)
                 if "amount" in assignment:
