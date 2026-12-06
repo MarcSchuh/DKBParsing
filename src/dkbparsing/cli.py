@@ -10,6 +10,7 @@ from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from .csv_parser import parse_german_amount
 from .openrouter_client import OpenRouterError, call_openrouter
 from .parser import DKBParser
 
@@ -88,6 +89,15 @@ def main():
     parser.add_argument(
         "--end-date",
         help="End date filter (DD.MM.YY format)",
+    )
+
+    parser.add_argument(
+        "--expected-balance",
+        help=(
+            "Expected account balance at --end-date (e.g. the target balance from "
+            "your household book, German '1.234,56' or '1234.56'). The balance "
+            "reconstructed from the export is compared against it."
+        ),
     )
 
     parser.add_argument(
@@ -205,9 +215,29 @@ def main():
     if args.end_date:
         end_date = datetime.strptime(args.end_date, "%d.%m.%y")
 
+    expected_balance = None
+    raw = getattr(args, "expected_balance", None)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            expected_balance = (
+                parse_german_amount(raw) if "," in raw else float(raw.replace("€", ""))
+            )
+        except ValueError:
+            logger.error(f"Error: invalid --expected-balance '{args.expected_balance}'")
+            sys.exit(1)
+        if not (start_date and end_date):
+            logger.warning(
+                "--expected-balance is only used together with --start-date and --end-date",
+            )
+
     # Parse the CSV file
     try:
-        result = dkb_parser.parse_file(args.csv_file, start_date, end_date)
+        result = dkb_parser.parse_file(
+            args.csv_file,
+            start_date,
+            end_date,
+            expected_closing_balance=expected_balance,
+        )
     except (ValueError, FileNotFoundError, OSError) as e:
         logger.error(f"Error parsing file: {e}")
         sys.exit(1)

@@ -84,6 +84,53 @@ Categories are defined in a JSON file with search strings and optional regex pat
 }
 ```
 
+### Transfer categories
+
+Transfers between your own accounts (e.g. from a broker account or between your
+checking and joint account) are neither income nor expenses. Mark such a category
+with `"is_transfer": true`:
+
+```json
+{
+  "umbuchung": {
+    "display_name": "Umbuchung",
+    "search_strings": ["Scalable Capital", "Umschichtung"],
+    "regex_patterns": [],
+    "is_transfer": true
+  }
+}
+```
+
+Transfer transactions are no longer listed as uncategorized. They are excluded from
+the category totals, from total income/expenses and from the household output, and
+are listed separately as "Transfers (excluded from totals)".
+
+### Text normalization
+
+Search strings and manual assignments are matched case-insensitively after Unicode
+NFC normalization and whitespace collapsing. DKB exports sometimes contain decomposed
+umlauts (e.g. `a` + combining diaeresis instead of `ä`) or padded recipient names;
+these now match search strings and manual assignments typed normally.
+
+### Balance check
+
+When `--start-date` and `--end-date` are given, the summary output contains a
+balance check. It uses the balance from the export header ("Kontostand vom ...")
+to reconstruct the opening and closing balance of the period (by booking date).
+It warns if:
+
+- the export does not cover the start of the period (e.g. the export starts on the
+  5th, so transactions from the 1st to the 4th are missing),
+- the export balance date lies before the end of the period,
+- transactions have value date and booking date in different periods,
+- the closing balance differs from `--expected-balance`, e.g. the target balance
+  from your household spreadsheet:
+
+```bash
+dkbparsing export.csv --config config.json --start-date 01.11.26 --end-date 30.11.26 \
+  --expected-balance 6.645,89
+```
+
 ### Manual assignemnts
 For transactions that you would like to assign only once to a categoryuse manual_assigments.
 An example can be found at `examples/manual_assigments.json`:

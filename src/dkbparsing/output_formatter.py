@@ -4,7 +4,7 @@ Output formatting for Excel-compatible results.
 
 import logging
 
-from .models import ParsingResult
+from .models import BalanceCheck, ParsingResult
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,14 @@ class ExcelFormatter:
         if show_totals:
             lines.extend(self._format_category_totals(result))
 
+        # Format transfers (recognized, but excluded from totals)
+        if result.transfer_transactions:
+            lines.append("")
+            lines.append("Transfers (excluded from totals):")
+            lines.extend(
+                self._format_transaction_line(t) for t in result.transfer_transactions
+            )
+
         # Format uncategorized transactions
         if show_uncategorized and result.uncategorized_transactions:
             lines.extend(self._format_uncategorized(result.uncategorized_transactions))
@@ -73,10 +81,16 @@ class ExcelFormatter:
         lines.append("Uncategorized transactions:")
 
         for transaction in transactions:
-            line = f"{transaction.value_date.strftime('%d.%m.%y')} | {transaction.recipient} | {transaction.purpose} | {self._format_amount(transaction.amount)}"
-            lines.append(line)
+            lines.append(self._format_transaction_line(transaction))
 
         return lines
+
+    def _format_transaction_line(self, transaction) -> str:
+        """Format a single transaction as one line."""
+        return (
+            f"{transaction.value_date.strftime('%d.%m.%y')} | {transaction.recipient} | "
+            f"{transaction.purpose} | {self._format_amount(transaction.amount)}"
+        )
 
     def _sort_categories(self, category_totals: dict[str, float]) -> list[str]:
         """Sort categories by predefined order or alphabetically."""
@@ -223,7 +237,17 @@ class SummaryFormatter:
         lines.append(
             f"Net balance: {result.total_income + result.total_expenses:.2f} €",
         )
+        if result.transfer_transactions:
+            transfer_net = sum(t.amount for t in result.transfer_transactions)
+            lines.append(
+                f"Transfers (excluded from totals): {len(result.transfer_transactions)} "
+                f"transactions, net {transfer_net:.2f} €",
+            )
         lines.append("")
+
+        if result.balance_check:
+            lines.extend(SummaryFormatter._format_balance_check(result.balance_check))
+            lines.append("")
 
         if result.category_totals:
             lines.append("Category totals:")
@@ -238,3 +262,28 @@ class SummaryFormatter:
                 lines.append(f"  • {warning}")
 
         return "\n".join(lines)
+
+    @staticmethod
+    def _format_balance_check(check: BalanceCheck) -> list[str]:
+        """Format the balance reconstruction block."""
+        lines = ["Kontostand-Abgleich (aus Export rückgerechnet, nach Buchungsdatum):"]
+        lines.append(
+            f"  Kontostand laut Export ({check.statement_date.strftime('%d.%m.%Y')}): "
+            f"{check.statement_balance:.2f} €",
+        )
+        lines.append(
+            f"  Anfangssaldo ({check.period_start.strftime('%d.%m.%y')}): "
+            f"{check.opening_balance:.2f} €",
+        )
+        lines.append(
+            f"  Endsaldo ({check.period_end.strftime('%d.%m.%y')}): "
+            f"{check.closing_balance:.2f} €",
+        )
+        if check.expected_closing_balance is not None:
+            lines.append(
+                f"  Erwarteter Endsaldo: {check.expected_closing_balance:.2f} € "
+                f"(Differenz {check.difference:+.2f} €)",
+            )
+        for warning in check.warnings:
+            lines.append(f"  ⚠️  {warning}")
+        return lines

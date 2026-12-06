@@ -2,7 +2,7 @@
 Data models for DKB parsing.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -41,7 +41,7 @@ class Transaction:
 
         # Parse amount (handle German number format)
         amount_str = (
-            row["Betrag (€)"]
+            str(row["Betrag (€)"])
             .replace(".", "")
             .replace(",", ".")
             .replace("€", "")
@@ -80,6 +80,9 @@ class Category:
     regex_patterns: list[str] | None = None
     iban_patterns: list[str] | None = None
     expected_max_amount: float | None = None
+    # Transfer categories (e.g. between own accounts) are recognized, but excluded
+    # from category totals and income/expense sums.
+    is_transfer: bool = False
 
     def __post_init__(self):
         if self.regex_patterns is None:
@@ -102,6 +105,33 @@ class ParsedTransaction:
 
 
 @dataclass
+class BalanceCheck:
+    """Account balance reconstruction for the parsed period.
+
+    The DKB export header contains the account balance at the export date. From
+    it, the balances at the start and end of the period are reconstructed using
+    the booking dates of all transactions in the export.
+    """
+
+    statement_date: datetime
+    statement_balance: float
+    period_start: datetime
+    period_end: datetime
+    opening_balance: float
+    closing_balance: float
+    earliest_booking_date: datetime | None = None
+    expected_closing_balance: float | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def difference(self) -> float | None:
+        """Closing balance minus expected closing balance (if expected is set)."""
+        if self.expected_closing_balance is None:
+            return None
+        return round(self.closing_balance - self.expected_closing_balance, 2)
+
+
+@dataclass
 class ParsingResult:
     """Result of parsing transactions."""
 
@@ -110,3 +140,5 @@ class ParsingResult:
     category_totals: dict[str, float]
     total_income: float
     total_expenses: float
+    transfer_transactions: list[Transaction] = field(default_factory=list)
+    balance_check: BalanceCheck | None = None
