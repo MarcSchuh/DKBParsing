@@ -2,12 +2,12 @@
 Main parser class that orchestrates the parsing process.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .category_manager import CategoryManager
 from .csv_parser import DKBCSVParser
-from .models import ParsedTransaction, ParsingResult
+from .models import BalanceCheck, ParsedTransaction, ParsingResult, Transaction
 from .output_formatter import ExcelFormatter, HouseholdFormatter, SummaryFormatter
 
 
@@ -29,6 +29,7 @@ class DKBParser:
         file_path: str,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
+        expected_closing_balance: float | None = None,
     ) -> ParsingResult:
         """
         Parse a DKB CSV file and categorize transactions.
@@ -37,12 +38,29 @@ class DKBParser:
             file_path: Path to the CSV file
             start_date: Optional start date filter
             end_date: Optional end date filter
+            expected_closing_balance: Optional balance expected at end_date (e.g.
+                the "soll" balance from the household book). Requires start_date
+                and end_date.
 
         Returns:
             ParsingResult object
         """
         # Parse CSV file
         transactions = self.csv_parser.parse_file(file_path)
+        all_transactions = list(transactions)
+
+        balance_check = None
+        if start_date and end_date:
+            statement = self.csv_parser.read_statement_balance(file_path)
+            if statement:
+                balance_check = self._build_balance_check(
+                    all_transactions,
+                    statement[0],
+                    statement[1],
+                    start_date,
+                    end_date,
+                    expected_closing_balance,
+                )
 
         # Apply date filter if provided
         if start_date and end_date:
@@ -63,9 +81,14 @@ class DKBParser:
             parsed_transactions,
         )
 
-        # Separate categorized and uncategorized
+        # Separate categorized, transfers and uncategorized
         uncategorized = [
             pt.transaction for pt in parsed_transactions if not pt.category
+        ]
+        transfers = [
+            pt.transaction
+            for pt in parsed_transactions
+            if pt.category and pt.category.is_transfer
         ]
 
         return ParsingResult(
@@ -74,7 +97,88 @@ class DKBParser:
             category_totals=category_totals,
             total_income=total_income,
             total_expenses=total_expenses,
+            transfer_transactions=transfers,
+            balance_check=balance_check,
         )
+
+    @staticmethod
+    def _build_balance_check(
+        transactions: list[Transaction],
+        statement_date: datetime,
+        statement_balance: float,
+        start_date: datetime,
+        end_date: datetime,
+        expected_closing_balance: float | None = None,
+    ) -> BalanceCheck:
+        """Reconstruct opening/closing balance of the period from the export.
+
+        Balances are based on booking dates (Buchungsdatum), because the bank
+        balance changes on the booking date. The period filter for categorization
+        uses value dates; small shifts at the period boundary are therefore
+        possible and reported as a hint.
+        """
+        warnings: list[str] = []
+        period_end_exclusive = end_date + timedelta(days=1)
+
+        booked_after_end = sum(
+            t.amount for t in transactions if t.booking_date >= period_end_exclusive
+        )
+        booked_in_period = sum(
+            t.amount
+            for t in transactions
+            if start_date <= t.booking_date < period_end_exclusive
+        )
+        closing_balance = round(statement_balance - booked_after_end, 2)
+        opening_balance = round(closing_balance - booked_in_period, 2)
+
+        earliest = min((t.booking_date for t in transactions), default=None)
+        if earliest is None or earliest > start_date:
+            first = earliest.strftime("%d.%m.%y") if earliest else "-"
+            warnings.append(
+                f"Export deckt den Zeitraum nicht vollständig ab: frühester Umsatz am "
+                f"{first}, Zeitraum beginnt am {start_date.strftime('%d.%m.%y')}. "
+                "Umsätze am Periodenanfang fehlen; Kategoriesummen sind unvollständig "
+                "und der Anfangssaldo ist nicht belastbar.",
+            )
+        if statement_date < end_date:
+            warnings.append(
+                f"Kontostand im Export ist vom {statement_date.strftime('%d.%m.%Y')}, "
+                f"also vor dem Periodenende {end_date.strftime('%d.%m.%y')}. "
+                "Der Endsaldo bezieht sich daher auf den Exporttag.",
+            )
+
+        boundary_shift = [
+            t
+            for t in transactions
+            if t.amount != 0
+            and (start_date <= t.value_date <= end_date)
+            != (start_date <= t.booking_date < period_end_exclusive)
+        ]
+        if boundary_shift:
+            warnings.append(
+                f"{len(boundary_shift)} Umsatz/Umsätze mit Wertstellung und Buchungsdatum "
+                "in verschiedenen Perioden (Kategorisierung nutzt die Wertstellung, der "
+                "Saldo das Buchungsdatum).",
+            )
+
+        check = BalanceCheck(
+            statement_date=statement_date,
+            statement_balance=statement_balance,
+            period_start=start_date,
+            period_end=end_date,
+            opening_balance=opening_balance,
+            closing_balance=closing_balance,
+            earliest_booking_date=earliest,
+            expected_closing_balance=expected_closing_balance,
+            warnings=warnings,
+        )
+        difference = check.difference
+        if difference is not None and abs(difference) >= 0.01:
+            check.warnings.append(
+                f"Endsaldo weicht vom erwarteten Kontostand ab: Ist {closing_balance:.2f} € "
+                f"vs. Soll {expected_closing_balance:.2f} € (Differenz {difference:+.2f} €).",
+            )
+        return check
 
     def add_category(
         self,
@@ -183,7 +287,10 @@ class DKBParser:
         totals = {}
 
         for parsed_transaction in parsed_transactions:
-            if parsed_transaction.category:
+            if (
+                parsed_transaction.category
+                and not parsed_transaction.category.is_transfer
+            ):
                 category_name = parsed_transaction.category.display_name
                 amount = parsed_transaction.transaction.amount
 
@@ -202,6 +309,8 @@ class DKBParser:
         total_expenses = 0.0
 
         for parsed_transaction in parsed_transactions:
+            if parsed_transaction.category and parsed_transaction.category.is_transfer:
+                continue
             amount = parsed_transaction.transaction.amount
             if amount >= 0:
                 total_income += amount
