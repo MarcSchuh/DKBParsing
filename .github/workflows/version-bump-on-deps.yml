@@ -1,7 +1,10 @@
 name: Version Bump on Dependabot PRs
 
 # Automatically bumps the PATCH version in pyproject.toml on pull requests
-# opened by Dependabot, and pushes the change back into the PR branch.
+# opened by Dependabot, refreshes uv.lock's own-package entry to match, and
+# pushes the change back into the PR branch. This keeps pyproject.toml and
+# uv.lock in sync on main (previously the lock's own entry stayed one
+# version behind after every dependency merge).
 #
 # Why this works without a PAT:
 #   Dependabot-triggered `pull_request` runs get a read-only GITHUB_TOKEN by
@@ -33,6 +36,13 @@ jobs:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up uv
+        uses: ./.github/actions/setup
+        with:
+          python-version: "3.13"
+          uv-version: "latest"
+          sync: "false"
 
       - name: Bump PATCH version (idempotent)
         id: bump
@@ -67,12 +77,16 @@ jobs:
           echo "new_version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
+      - name: Refresh uv.lock own-package entry
+        if: steps.bump.outputs.changed == 'true'
+        run: uv lock
+
       - name: Commit and push
         if: steps.bump.outputs.changed == 'true'
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pyproject.toml
+          git add pyproject.toml uv.lock
           git commit -m "chore: bump version to ${{ steps.bump.outputs.new_version }} for dependency update"
           git push
